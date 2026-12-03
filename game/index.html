@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tidepool Words — beat the rising tide</title>
+<!--
+  Tidepool Words. One small word game: drag across letter tiles in a rock pool to spell words
+  while the tide climbs. Every word you find pushes the water back down.
+
+  Design brief (written before the markup, kept honest by the build):
+  - Primary: the 6x6 letter board and the word being spelled above it. Everything else serves those.
+  - Secondary: score, streak multiplier, tide meter. Tertiary: found words, best word, mini help.
+  - One primary action per screen: Play on the title screen, Play again on the results screen.
+  - Tokens: deep-sea teal ground, wet-sand tiles with dark ink letters (readable when shrunk),
+    coral for the live path and points, foam white for text on dark. Spacing on a 4px scale,
+    type on a 1.25 scale, raised tiles lit from above (light top edge, shadow below).
+  - Motion is transform and opacity only, driven by the game clock so screenshots are exact.
+-->
+<style>
+  :root {
+    --sea-deep: #07303c;
+    --sea: #0a4353;
+    --sea-light: #0f5b6e;
+    --pool-rim: #0d2b33;
+    --pool-bed: #12414d;
+    --water: rgba(38, 166, 190, 0.55);
+    --water-deep: rgba(16, 110, 138, 0.72);
+    --foam: #eefaf7;
+    --foam-dim: #b9d9d4;
+    --sand: #f4e7c8;
+    --sand-top: #fdf6e0;
+    --sand-edge: #d9c493;
+    --ink: #22303a;
+    --ink-soft: #5d6a63;
+    --coral: #ff7a59;
+    --coral-deep: #e2543a;
+    --kelp: #3fae7a;
+    --kelp-deep: #2c8a5e;
+    --alarm: #e2483d;
+    --panel: rgba(6, 38, 48, 0.82);
+    --panel-edge: rgba(238, 250, 247, 0.14);
+    --tile: 72px;
+    --gap: 8px;
+    --radius-tile: 16px;
+    --radius-panel: 18px;
+    --font: ui-rounded, "SF Pro Rounded", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow-x: clip; }
+  body {
+    font-family: var(--font);
+    color: var(--foam);
+    background:
+      radial-gradient(900px 520px at 18% -8%, rgba(64, 190, 205, 0.28), rgba(64, 190, 205, 0) 62%),
+      radial-gradient(760px 480px at 88% 108%, rgba(255, 122, 89, 0.12), rgba(255, 122, 89, 0) 60%),
+      linear-gradient(180deg, var(--sea-light) 0%, var(--sea) 46%, var(--sea-deep) 100%);
+    min-height: 100%;
+  }
+  #app {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 14px 22px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 100%;
+  }
+  header.topbar { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  header.topbar h1 { font-size: 24px; margin: 0; letter-spacing: 0.01em; font-weight: 800; }
+  header.topbar h1 .wave-word { color: #7fe3d2; }
+  header.topbar p { margin: 0; color: var(--foam-dim); font-size: 15px; }
+  header.topbar .spacer { flex: 1; }
+  .ghost-btn {
+    font-family: var(--font); font-size: 14px; font-weight: 700;
+    color: var(--foam); background: rgba(238, 250, 247, 0.08);
+    border: 1px solid var(--panel-edge); border-radius: 999px;
+    padding: 7px 16px; cursor: pointer;
+  }
+  .ghost-btn:hover { background: rgba(238, 250, 247, 0.16); }
+  button:focus-visible, .tile:focus-visible { outline: 3px solid #ffd166; outline-offset: 2px; }
+  main.stage { display: flex; gap: 20px; align-items: flex-start; }
+  section.board-side { display: flex; flex-direction: column; gap: 10px; }
+
+  /* The word being spelled, big above the board. */
+  #wordbar {
+    min-height: 52px;
+    display: flex; align-items: center; gap: 14px;
+    background: var(--panel); border: 1px solid var(--panel-edge);
+    border-radius: var(--radius-panel); padding: 8px 18px;
+  }
+  #current-word { font-size: 30px; font-weight: 800; letter-spacing: 0.14em; min-width: 40px; }
+  #current-word.empty { color: var(--foam-dim); font-size: 17px; letter-spacing: 0.02em; font-weight: 600; }
+  #current-word.good { color: #8df0b6; }
+  #current-word.bad { color: #ffb3a3; }
+  #word-points { font-size: 20px; font-weight: 800; color: var(--coral); }
+  #word-hint { margin-left: auto; font-size: 14px; color: var(--foam-dim); text-align: right; }
+
+  /* The rock pool: rim, bed, rising water, tiles on top. */
+  #pool {
+    position: relative;
+    background: linear-gradient(180deg, var(--pool-bed), #0b3541);
+    border: 10px solid var(--pool-rim);
+    border-radius: 26px;
+    box-shadow: inset 0 10px 26px rgba(0, 0, 0, 0.45), 0 18px 34px rgba(0, 0, 0, 0.35);
+    padding: 14px;
+    width: calc(var(--tile) * 6 + var(--gap) * 5 + 48px);
+    height: calc(var(--tile) * 6 + var(--gap) * 5 + 48px);
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #water {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 100%;
+    transform: translateY(100%);
+    pointer-events: none;
+    z-index: 2;
+  }
+  #water .body {
+    position: absolute; left: 0; right: 0; top: 14px; bottom: 0;
+    background: linear-gradient(180deg, var(--water), var(--water-deep));
+  }
+  #water svg.wave { position: absolute; left: 0; top: 0; width: 200%; height: 16px; }
+  #water svg.wave path { fill: var(--water); }
+  #water.danger .body { background: linear-gradient(180deg, rgba(226, 72, 61, 0.42), var(--water-deep)); }
+  #pathline { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
+  #pathline polyline { fill: none; stroke: var(--coral); stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.8; }
+  #tiles { position: absolute; inset: 14px; z-index: 1; }
+  #fx { position: absolute; inset: 14px; pointer-events: none; z-index: 4; }
+  .tile {
+    position: absolute;
+    width: var(--tile); height: var(--tile);
+    border-radius: var(--radius-tile);
+    background: linear-gradient(180deg, var(--sand-top), var(--sand) 58%, var(--sand-edge));
+    border: 1px solid rgba(34, 48, 58, 0.22);
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.75), inset 0 -3px 0 rgba(120, 96, 44, 0.28), 0 5px 0 rgba(0, 0, 0, 0.28), 0 9px 14px rgba(0, 0, 0, 0.22);
+    color: var(--ink);
+    font-family: var(--font);
+    cursor: pointer;
+    padding: 0;
+    will-change: transform;
+  }
+  .tile .letter { font-size: 38px; font-weight: 800; line-height: 1; display: block; margin-top: 10px; }
+  .tile .value {
+    position: absolute; right: 8px; bottom: 6px;
+    font-size: 13px; font-weight: 700; color: var(--ink-soft);
+  }
+  .tile.selected {
+    background: linear-gradient(180deg, #ffd9a8, #ffb37a 60%, #f59a5c);
+    border-color: var(--coral-deep);
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.8), 0 0 0 3px rgba(255, 122, 89, 0.55), 0 10px 16px rgba(0, 0, 0, 0.3);
+    z-index: 3;
+  }
+  .tile.selected .value { color: #8a4a1f; }
+  .tile.wet { filter: saturate(0.82) brightness(0.94); }
+  .tile.reject { background: linear-gradient(180deg, #ffc4b8, #ff9d8a 60%, #f07a63); border-color: var(--alarm); }
+  .tile.pop {
+    z-index: 4;
+    filter: brightness(1.14) saturate(1.3);
+    box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.85), 0 0 0 3px rgba(255, 122, 89, 0.7), 0 12px 18px rgba(0, 0, 0, 0.32);
+  }
+  .drop {
+    position: absolute; width: 11px; height: 11px; border-radius: 50%;
+    background: #dff7ff; pointer-events: none; z-index: 5;
+    box-shadow: 0 0 6px rgba(190, 240, 255, 0.8);
+  }
+  .floater {
+    position: absolute; z-index: 6; pointer-events: none;
+    font-size: 34px; font-weight: 800; color: #ffe08a;
+    text-shadow: 0 2px 0 rgba(34, 48, 58, 0.6), 0 0 16px rgba(255, 190, 80, 0.5);
+    white-space: nowrap;
+  }
+  #message {
+    min-height: 26px; font-size: 16px; font-weight: 700; text-align: center;
+    color: var(--foam);
+  }
+  #message.good { color: #8df0b6; }
+  #message.bad { color: #ffb3a3; }
+  #message.warn { color: #ffd166; }
+
+  /* Right panel: score, streak, tide, found words, mini help. */
+  aside.panel {
+    width: 330px; flex: none;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--panel-edge);
+    border-radius: var(--radius-panel); padding: 14px 16px;
+  }
+  .score-row { display: flex; align-items: flex-end; gap: 14px; }
+  .score-box .label, .stat .label { font-size: 13px; font-weight: 700; color: var(--foam-dim); }
+  #score { font-size: 44px; font-weight: 800; line-height: 1; }
+  .streak-pill {
+    margin-left: auto; text-align: center;
+    background: rgba(255, 122, 89, 0.16); border: 1px solid rgba(255, 122, 89, 0.5);
+    border-radius: 14px; padding: 7px 12px; min-width: 92px;
+  }
+  #streak { font-size: 24px; font-weight: 800; color: #ffb37a; line-height: 1.1; }
+  .streak-pill .label { font-size: 12px; font-weight: 700; color: #ffd9c9; }
+  .tide-row { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+  .tide-meter {
+    flex: 1; height: 16px; border-radius: 999px;
+    background: rgba(238, 250, 247, 0.12); border: 1px solid var(--panel-edge);
+    overflow: hidden; position: relative;
+  }
+  #tide-fill {
+    position: absolute; inset: 0; transform-origin: left center;
+    background: linear-gradient(90deg, #2bb3c0, #57d8e8);
+  }
+  #tide-fill.danger { background: linear-gradient(90deg, #e2543a, #ff8a5c); }
+  #tide-text { font-size: 14px; font-weight: 800; min-width: 86px; }
+  .stat-row { display: flex; gap: 18px; margin-top: 10px; }
+  .stat .value { font-size: 19px; font-weight: 800; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; font-weight: 800; }
+  #found-list { list-style: none; margin: 0; padding: 0; max-height: 168px; overflow: hidden; }
+  #found-list li {
+    display: flex; justify-content: space-between; gap: 10px;
+    font-size: 16px; padding: 3px 0; border-bottom: 1px solid rgba(238, 250, 247, 0.07);
+  }
+  #found-list li:last-child { border-bottom: none; }
+  #found-list .pts { color: #ffb37a; font-weight: 800; }
+  #found-list .empty { color: var(--foam-dim); font-size: 14px; border: none; }
+  .mini-help p { margin: 5px 0; font-size: 14.5px; line-height: 1.45; color: var(--foam); }
+  .mini-help b { color: #7fe3d2; }
+
+  /* Overlays: title + how to play, pause, results. */
+  .overlay {
+    position: fixed; inset: 0; z-index: 20;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(4, 26, 34, 0.72);
+    padding: 20px;
+  }
+  .overlay.show { display: flex; }
+  .sheet {
+    background: linear-gradient(180deg, #0d4556, #08303d);
+    border: 1px solid rgba(238, 250, 247, 0.2);
+    border-radius: 24px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+    max-width: 860px; width: 100%;
+    padding: 30px 36px 28px;
+    max-height: calc(100vh - 40px); overflow: auto;
+  }
+  .sheet h2.game-title { font-size: 46px; margin: 0 0 4px; font-weight: 800; }
+  .sheet h2.game-title .wave-word { color: #7fe3d2; }
+  .sheet .tagline { font-size: 19px; margin: 0 0 18px; color: #cdeee8; }
+  .howto-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 26px; }
+  .howto-grid h3 { font-size: 16px; margin: 0 0 6px; color: #7fe3d2; }
+  .howto-grid p, .howto-grid li { font-size: 15px; line-height: 1.5; margin: 0 0 6px; }
+  .howto-grid ul { margin: 0; padding-left: 18px; }
+  .example-path { display: flex; gap: 6px; align-items: center; margin: 8px 0 4px; }
+  .mini-tile {
+    width: 40px; height: 40px; border-radius: 10px;
+    background: linear-gradient(180deg, var(--sand-top), var(--sand) 60%, var(--sand-edge));
+    color: var(--ink); font-weight: 800; font-size: 21px;
+    display: flex; align-items: center; justify-content: center;
+    border: 1px solid rgba(34, 48, 58, 0.22);
+  }
+  .mini-tile.on { background: linear-gradient(180deg, #ffd9a8, #ffb37a 60%, #f59a5c); border-color: var(--coral-deep); }
+  .example-arrow { color: var(--coral); font-weight: 800; font-size: 18px; }
+  .play-btn {
+    font-family: var(--font); font-size: 21px; font-weight: 800;
+    color: #2b1503; background: linear-gradient(180deg, #ffd166, #ffb347);
+    border: none; border-radius: 999px; padding: 14px 44px; cursor: pointer;
+    box-shadow: 0 6px 0 #c47f1d, 0 12px 22px rgba(0, 0, 0, 0.35);
+    margin-top: 20px;
+  }
+  .play-btn:hover { filter: brightness(1.05); }
+  .play-btn:active { transform: translateY(3px); box-shadow: 0 3px 0 #c47f1d; }
+  .results-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  #final-score { font-size: 52px; font-weight: 800; line-height: 1; }
+  .results-stats { display: flex; gap: 26px; margin: 12px 0 16px; flex-wrap: wrap; }
+  .results-stats .value { font-size: 22px; font-weight: 800; }
+  #results-words {
+    columns: 3; column-gap: 26px; list-style: none; margin: 0; padding: 0;
+    font-size: 15.5px;
+  }
+  #results-words li { display: flex; justify-content: space-between; gap: 8px; padding: 2.5px 0; break-inside: avoid; }
+  #results-words .pts { color: #ffb37a; font-weight: 800; }
+  #results-words li.best { color: #8df0b6; font-weight: 800; }
+  .sheet .row-btns { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  @media (prefers-reduced-motion: reduce) {
+    .play-btn:active { transform: none; }
+  }
+  @media (max-width: 980px) {
+    :root { --tile: 62px; }
+    main.stage { flex-direction: column; }
+    aside.panel { width: calc(var(--tile) * 6 + var(--gap) * 5 + 48px); }
+    .howto-grid { grid-template-columns: 1fr; }
+    #results-words { columns: 2; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <h1>Tidepool <span class="wave-word">Words</span></h1>
+    <p>Beat the rising tide. Every word you find pushes it back.</p>
+    <div class="spacer"></div>
+    <button class="ghost-btn" id="sound-btn" type="button">Sound: on</button>
+    <button class="ghost-btn" id="pause-btn" type="button">Pause (P)</button>
+  </header>
+
+  <main class="stage">
+    <section class="board-side" aria-label="Letter pool">
+      <div id="wordbar">
+        <div id="current-word" class="empty">Drag across letters to spell a word</div>
+        <div id="word-points"></div>
+        <div id="word-hint"></div>
+      </div>
+      <div id="pool">
+        <div id="water"><svg class="wave" viewBox="0 0 1200 16" preserveAspectRatio="none" aria-hidden="true"><path d="M0,10 Q75,2 150,10 T300,10 T450,10 T600,10 T750,10 T900,10 T1050,10 T1200,10 L1200,16 L0,16 Z"></path></svg><div class="body"></div></div>
+        <svg id="pathline" aria-hidden="true"><polyline points=""></polyline></svg>
+        <div id="tiles"></div>
+        <div id="fx"></div>
+      </div>
+      <div id="message" role="status"></div>
+    </section>
+
+    <aside class="panel" aria-label="Score and help">
+      <div class="card">
+        <div class="score-row">
+          <div class="score-box">
+            <div class="label">Score</div>
+            <div id="score">0</div>
+          </div>
+          <div class="streak-pill">
+            <div id="streak">×1</div>
+            <div class="label">Streak bonus</div>
+          </div>
+        </div>
+        <div class="tide-row">
+          <div class="tide-meter"><div id="tide-fill"></div></div>
+          <div id="tide-text">Tide 8%</div>
+        </div>
+        <div class="stat-row">
+          <div class="stat"><div class="label">Best word</div><div class="value" id="best-word">—</div></div>
+          <div class="stat"><div class="label">Words found</div><div class="value" id="words-count">0</div></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Words you found</h2>
+        <ul id="found-list"><li class="empty">No words yet. The tide is patient, for now.</li></ul>
+      </div>
+      <div class="card mini-help">
+        <h2>How to play</h2>
+        <p><b>Drag</b> across touching letters to spell a word, then let go.</p>
+        <p><b>Longer words</b> and <b>streaks</b> score far more.</p>
+        <p><b>Every word</b> pushes the tide back. When the pool fills, the round ends.</p>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<div class="overlay show" id="title-overlay" role="dialog" aria-label="Tidepool Words, how to play">
+  <div class="sheet">
+    <h2 class="game-title">Tidepool <span class="wave-word">Words</span></h2>
+    <p class="tagline">The tide rises. Every word you find pushes it back.</p>
+    <div class="howto-grid">
+      <div>
+        <h3>Spell words in the pool</h3>
+        <p>Drag across letter tiles that touch each other, diagonals count, to spell a word of three letters or more. Let go to play it. The tiles pop, the ones above fall in, and fresh letters rain down.</p>
+        <div class="example-path" aria-hidden="true">
+          <span class="mini-tile on">S</span><span class="example-arrow">›</span><span class="mini-tile on">H</span><span class="example-arrow">›</span><span class="mini-tile on">E</span><span class="example-arrow">›</span><span class="mini-tile on">L</span><span class="example-arrow">›</span><span class="mini-tile on">L</span>
+        </div>
+        <p>SHELL scores, and the pool refills.</p>
+      </div>
+      <div>
+        <h3>Beat the tide</h3>
+        <p>Water creeps up the pool the whole round, faster as time goes on. Each word you find pushes it back down. When the water reaches the top, the round is over.</p>
+        <h3>Score big</h3>
+        <p>Rare letters carry bigger numbers. Long words multiply, and finding words back to back builds a streak bonus: ×2, ×3, ×4 and up. One dud word breaks the streak.</p>
+      </div>
+      <div>
+        <h3>Mouse</h3>
+        <ul>
+          <li>Drag across tiles to build a word</li>
+          <li>Drag back over a tile to undo it</li>
+          <li>Let go to play the word</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Keyboard</h3>
+        <ul>
+          <li>Type letters to extend the path</li>
+          <li>Backspace steps back, Enter plays</li>
+          <li>Esc clears the path, P pauses</li>
+        </ul>
+      </div>
+    </div>
+    <button class="play-btn" id="play-btn" type="button">Play</button>
+  </div>
+</div>
+
+<div class="overlay" id="pause-overlay" role="dialog" aria-label="Paused">
+  <div class="sheet">
+    <h2 class="game-title">Paused</h2>
+    <p class="tagline">The tide waits with you. It is polite like that.</p>
+    <div class="row-btns">
+      <button class="play-btn" id="resume-btn" type="button">Keep playing</button>
+      <button class="ghost-btn" id="restart-btn" type="button">Restart round</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="results-overlay" role="dialog" aria-label="Round results">
+  <div class="sheet">
+    <h2 class="game-title">The tide wins <span class="wave-word">this time</span></h2>
+    <div class="results-head">
+      <div>
+        <div class="label" style="font-size:13px;font-weight:700;color:var(--foam-dim)">Final score</div>
+        <div id="final-score">0</div>
+      </div>
+    </div>
+    <div class="results-stats">
+      <div class="stat"><div class="label">Best word</div><div class="value" id="final-best">—</div></div>
+      <div class="stat"><div class="label">Words found</div><div class="value" id="final-count">0</div></div>
+      <div class="stat"><div class="label">Longest streak</div><div class="value" id="final-streak">0</div></div>
+      <div class="stat"><div class="label">Best score</div><div class="value" id="final-record">0</div></div>
+    </div>
+    <h3 style="font-size:16px;margin:0 0 8px;color:#7fe3d2">Every word you found</h3>
+    <ul id="results-words"></ul>
+    <div class="row-btns">
+      <button class="play-btn" id="again-btn" type="button">Play again</button>
+    </div>
+  </div>
+</div>
+
+<p id="status" role="status" aria-live="polite"></p>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
